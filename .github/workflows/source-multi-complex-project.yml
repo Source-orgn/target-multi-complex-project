@@ -1,0 +1,161 @@
+name: gitlab-source-group/source-multi-complex-project
+on:
+  push:
+  workflow_dispatch:
+concurrency:
+  group: "${{ github.ref }}"
+  cancel-in-progress: true
+jobs:
+  lint-js:
+    runs-on: ubuntu-latest
+    container:
+      image: node:18
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: cd frontend
+    - run: npm install
+    - run: npx eslint src/ --fix
+  lint-python:
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.10
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: pip install flake8 autopep8
+    - run: autopep8 --in-place --recursive backend/
+    - run: flake8 backend/
+  test-node:
+    needs:
+    - lint-js
+    - lint-python
+    runs-on: ubuntu-latest
+    container:
+      image: node:18
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: cd frontend
+    - run: npm install
+    - run: npm test -- --passWithNoTests
+  test-flask:
+    needs:
+    - lint-js
+    - lint-python
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.10
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: pip install -r backend/requirements.txt
+    - run: pytest backend/tests/
+  build-frontend:
+    needs:
+    - test-node
+    - test-flask
+    runs-on: ubuntu-latest
+    container:
+      image: node:18
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: cd frontend
+    - run: npm install
+    - run: npm run build
+    - uses: actions/upload-artifact@v4.1.0
+      if: success()
+      with:
+        name: "${{ github.job }}"
+        path: frontend/build/
+  build-backend:
+    needs:
+    - test-node
+    - test-flask
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.10
+    if: ${{ github.event_name }} == 'merge_request_event' || ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: pip install -r backend/requirements.txt
+    - run: echo "Backend ready"
+    - uses: actions/upload-artifact@v4.1.0
+      if: success()
+      with:
+        name: "${{ github.job }}"
+        path: backend/
+  docker-package:
+    needs:
+    - test-node
+    - test-flask
+    runs-on: ubuntu-latest
+    container:
+      image: docker:latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 60
+    services:
+      docker:dind:
+        image: docker:dind
+    env:
+      DOCKER_TLS_CERTDIR: ''
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - run: echo "${{ github.token }}" | docker login -u gitlab-ci-token --password-stdin registry.gitlab.com
+    - run: docker build -t registry.gitlab.com/${{ github.repository }}/app-image .
+    - run: docker push registry.gitlab.com/${{ github.repository }}/app-image
+  pages:
+    needs:
+    - build-frontend
+    - build-backend
+    - docker-package
+    runs-on: ubuntu-latest
+    container:
+      image: busybox
+    if: ${{ github.ref }} == $CI_DEFAULT_BRANCH
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4.1.0
+      with:
+        fetch-depth: 20
+        lfs: true
+    - uses: actions/download-artifact@v4.1.0
+    - run: mkdir public
+    - run: cp -r frontend/build/* public/
+    - uses: actions/upload-artifact@v4.1.0
+      if: success()
+      with:
+        name: "${{ github.job }}"
+        path: public/
+    - uses: JamesIves/github-pages-deploy-action@v4.5.0
+      with:
+        branch: gh-pages
+        folder: public
